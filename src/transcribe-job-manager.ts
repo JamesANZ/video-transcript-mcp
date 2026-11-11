@@ -20,7 +20,6 @@ type JobStatus = "processing" | "completed" | "failed" | "cancelled";
 interface InternalJob {
   status: JobStatus;
   createdAt: number;
-  cancelled: boolean;
   ctx: AsyncTranscriptionContext;
   result?: StructuredTranscriptionResult;
   error?: string;
@@ -41,7 +40,6 @@ export class TranscribeJobManager {
     this.jobs.set(id, {
       status: "processing",
       createdAt: Date.now(),
-      cancelled: false,
       ctx,
     });
     queueMicrotask(() => void this.run(id));
@@ -52,15 +50,9 @@ export class TranscribeJobManager {
     const job = this.jobs.get(id);
     if (!job) return;
 
-    if (job.cancelled) {
-      job.status = "cancelled";
-      await rm(job.ctx.tempDir, { recursive: true, force: true }).catch(
-        () => {},
-      );
-      return;
-    }
-
     try {
+      if (job.status !== "processing") return;
+
       const result = await this.generator.transcribeWorkWavWindowedStructured({
         workWavPath: job.ctx.workWavPath,
         originalBytes: job.ctx.originalBytes,
@@ -68,9 +60,11 @@ export class TranscribeJobManager {
         engine: job.ctx.engine,
         skipCompression: job.ctx.skipCompression,
       });
+      if (job.status !== "processing") return;
       job.result = result;
       job.status = "completed";
     } catch (e) {
+      if (job.status !== "processing") return;
       job.status = "failed";
       job.error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -102,8 +96,8 @@ export class TranscribeJobManager {
 
   cancelJob(id: string): { ok: boolean } {
     const job = this.jobs.get(id);
-    if (!job) return { ok: false };
-    job.cancelled = true;
+    if (!job || job.status !== "processing") return { ok: false };
+    job.status = "cancelled";
     return { ok: true };
   }
 
